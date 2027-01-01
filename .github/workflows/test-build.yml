@@ -1,0 +1,88 @@
+name: Test build
+
+# Builds the app from the test-build branch on a GitHub Mac and keeps the disk image as an
+# artifact of the run (Actions > the run > Artifacts). Makes no release. Not signed with the
+# update key, so Altium Launcher does not offer it as an update.
+
+on:
+  push:
+    branches: [test-build]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-build
+  cancel-in-progress: true
+
+jobs:
+  patches:
+    name: Patches apply to CrossOver 26.3
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl --fail --location --proto '=https' --silent --show-error -o cx.tar.gz \
+            https://media.codeweavers.com/pub/crossover/source/crossover-sources-26.3.0.tar.gz
+          echo "ac99c8ca4b3848f3e81784135f023df266b61c2345726ea55a50b3e030dd6872  cx.tar.gz" | sha256sum -c -
+          mkdir src && tar -xzf cx.tar.gz -C src sources/wine
+          for p in patches/*.patch; do
+            patch -N -F0 -p1 -d src/sources/wine -i "$PWD/$p" || { echo "::error file=$p::does not apply"; exit 1; }
+          done
+          echo "dlopen and dlclose in ntdll, all of them through patch 59:"
+          grep -n 'dlopen\|dlclose' src/sources/wine/dlls/ntdll/unix/*.[ch]
+
+  build:
+    needs: patches
+    runs-on: macos-15
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          brew install bison mingw-w64 pkgconf
+          /usr/sbin/softwareupdate --install-rosetta --agree-to-license || true
+          if [ ! -x /Library/Developer/CommandLineTools/usr/bin/clang ]; then
+            echo "TOOLBIN=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/bin" >> "$GITHUB_ENV"
+            echo "SDKROOT=$(xcrun --show-sdk-path)" >> "$GITHUB_ENV"
+          fi
+      - name: Build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # DXMT comes from the "deps" release of the original project; a fork has none.
+        run: |
+          export GITHUB_REPOSITORY=Ali3fx/altium-launcher
+          packaging/make_release.sh --no-test --dmg "$RUNNER_TEMP/Altium-Launcher-test-build.dmg"
+      - name: Keep the disk image
+        uses: actions/upload-artifact@v4
+        with:
+          name: Altium-Launcher-test-build
+          path: ${{ runner.temp }}/Altium-Launcher-test-build.dmg
+          retention-days: 14
+          if-no-files-found: error
+      # The machines here differ from a user's Mac (no real GPU, another macOS), so these
+      # only inform; they do not fail the run.
+      - name: Self-test
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 40
+        run: packaging/selftest.sh
+      - name: Freeze test on the built Wine
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 15
+        run: env/exit_window_test.sh 120
+      - name: Freeze test without Wine
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 15
+        run: probes/unload_flush/run_mac_test.sh 30
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs
+          path: |
+            /Users/Shared/altium-launcher-build/logs
+            ~/Desktop/altium-freeze-reports
+          if-no-files-found: ignore
