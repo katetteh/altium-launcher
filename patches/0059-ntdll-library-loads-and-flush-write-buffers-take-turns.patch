@@ -1,0 +1,70 @@
+Loading and unloading a library takes turns with NtFlushProcessWriteBuffers().
+
+Windows: FlushProcessWriteBuffers() and FreeLibrary() can run at the same time in two
+threads. Wine on a Mac: the flush asks the kernel for the registers of every thread, and
+under Rosetta that stops the process for good when it meets a dlclose() in another thread.
+The thread in dlclose() holds the loader lock, so every thread that starts, ends or loads a
+DLL then waits as well ("loader_section ... wait timed out").
+
+Patch 54 found the same for a fork and a flush. This uses its counters for the dlopen() and
+dlclose() calls in ntdll too: they wait for a walk over the threads that has begun, and a
+flush that meets one of them waits 20 ms at most and then returns without the walk. Nothing
+is held meanwhile, so a thread that is suspended inside dlopen() blocks nobody.
+
+Not covered: libraries loaded by other parts of Wine, by DXMT or by macOS itself.
+--- a/dlls/ntdll/unix/process.c
++++ b/dlls/ntdll/unix/process.c
+@@ -868,6 +868,36 @@
+ }
+ 
+ 
++#ifdef __APPLE__
++
++/* dlopen() and dlclose() for ntdll (see the macros in unix_private.h). Under Rosetta a
++ * dlclose() stops the whole process for good when it meets the walk over the threads, just
++ * as a fork does, so they count as one. The parentheses keep the macros away. */
++void *dlopen_no_flush( const char *name, int mode )
++{
++    void *ret;
++
++    InterlockedIncrement( &fork_count );
++    while (ReadNoFence( &flush_count )) sched_yield();
++    ret = (dlopen)( name, mode );
++    InterlockedDecrement( &fork_count );
++    return ret;
++}
++
++int dlclose_no_flush( void *handle )
++{
++    int ret;
++
++    InterlockedIncrement( &fork_count );
++    while (ReadNoFence( &flush_count )) sched_yield();
++    ret = (dlclose)( handle );
++    InterlockedDecrement( &fork_count );
++    return ret;
++}
++
++#endif
++
++
+ /***********************************************************************
+  *           spawn_process
+  */
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -206,6 +206,14 @@
+ extern pthread_mutex_t fd_cache_mutex;
+ extern LONG fork_count;
+ extern LONG flush_count;
++#ifdef __APPLE__
++/* every dlopen() and dlclose() in ntdll takes turns with NtFlushProcessWriteBuffers() */
++#include <dlfcn.h>
++extern void *dlopen_no_flush( const char *name, int mode );
++extern int dlclose_no_flush( void *handle );
++#define dlopen(name,mode) dlopen_no_flush( name, mode )
++#define dlclose(handle) dlclose_no_flush( handle )
++#endif
+ extern struct _KUSER_SHARED_DATA *user_shared_data;
+ 
+ extern BOOL simulate_writecopy;
