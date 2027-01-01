@@ -287,7 +287,7 @@ runner (Actions › Release build › Run workflow).
 | 53 | wined3d: a context no longer points at a destroyed swap chain, and stays on the spare window once it had to fall back to it (every draw moved the OpenGL context to the spare window and back after WPF closed a panel's swap chain: Altium at 60 % of a core) |
 | 54 | ntdll: a fork and a flush of the write buffers take turns, and so do two flushes (under Rosetta they stop each other for good: Altium froze when it started a program while the .NET collector ran) |
 | 59 | ntdll: loading and unloading a library takes turns with a flush of the write buffers, as a fork does since patch 54 (under Rosetta a `dlclose` that meets the flush stops the program for good, with the loader lock held); `probes/unload_flush/run_mac_test.sh` shows it without Wine |
-| 60 | winemac: a display that has no current mode for a moment (sleep, wake, unplugging) is described by its frame, instead of a fault that left the display locks taken and froze every program that needed them |
+| 60 | winemac: a display that has no current mode for a moment is described by its frame instead of ending in a fault (a precaution) |
 
 ## Support
 

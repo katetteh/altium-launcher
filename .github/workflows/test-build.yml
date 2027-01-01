@@ -66,17 +66,28 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 40
-        run: packaging/selftest.sh
+        run: |
+          set -o pipefail
+          r=0; packaging/selftest.sh 2>&1 | tee "$RUNNER_TEMP/selftest.txt" || r=$?
+          mkdir -p ~/Desktop/altium-freeze-reports; cp "$RUNNER_TEMP/selftest.txt" ~/Desktop/altium-freeze-reports/
+          grep '^FAIL' "$RUNNER_TEMP/selftest.txt" | head -8 | cut -c1-300 | sed 's/^/::warning title=Self-test::/' || true
+          exit "$r"
       - name: Freeze test on the built Wine
         if: always()
         continue-on-error: true
         timeout-minutes: 15
-        run: env/exit_window_test.sh 120
+        run: |
+          set -o pipefail
+          r=0; env/exit_window_test.sh 120 2>&1 | tee "$RUNNER_TEMP/freeze.txt" || r=$?
+          grep -E '^(ok|FAIL)' "$RUNNER_TEMP/freeze.txt" | cut -c1-300 | sed 's/^/::notice title=Freeze test, this build::/' || true
+          exit "$r"
       - name: Freeze test without Wine
         if: always()
         continue-on-error: true
         timeout-minutes: 15
-        run: probes/unload_flush/run_mac_test.sh 30
+        run: |
+          probes/unload_flush/run_mac_test.sh 30 2>&1 | tee "$RUNNER_TEMP/mac.txt"
+          grep -E '^(went on|FROZEN|FAILED)' "$RUNNER_TEMP/mac.txt" | cut -c1-200 | sed 's/^/::notice title=Without Wine::/' || true
       - name: Keep the logs
         if: always()
         uses: actions/upload-artifact@v4
