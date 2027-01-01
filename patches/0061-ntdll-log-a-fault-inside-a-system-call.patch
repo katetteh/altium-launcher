@@ -1,0 +1,44 @@
+Test aid, for the test builds only: a fault inside a system call is logged with the calls that
+led to it.
+
+Wine answers such a fault by returning to the program and only traces it. If the system call
+held a lock, it stays taken for good, and nothing in the log says why the program froze. At
+most 20 faults are logged per process; those that Wine expects are left out.
+--- a/dlls/ntdll/unix/signal_x86_64.c
++++ b/dlls/ntdll/unix/signal_x86_64.c
+@@ -2209,6 +2209,35 @@
+ 
+     if (!is_inside_syscall( RSP_sig(sigcontext) )) return FALSE;
+ 
++#ifdef __APPLE__  /* unix_private.h includes dlfcn.h there */
++    if (!ntdll_get_thread_data()->jmp_buf)
++    {
++        /* test aid: nobody expects this fault, and any lock the system call holds stays taken */
++        static LONG logged;
++        if (InterlockedIncrement( &logged ) <= 20)
++        {
++            ULONG_PTR ip = RIP_sig(sigcontext), *frame_ptr = (ULONG_PTR *)RBP_sig(sigcontext);
++            int depth;
++
++            ERR_(seh)( "fault %x inside a system call, its locks stay taken:\n", rec->ExceptionCode );
++            for (depth = 0; depth < 16; depth++)
++            {
++                Dl_info dl;
++                if (!dladdr( (void *)ip, &dl )) dl.dli_fname = dl.dli_sname = NULL;
++                ERR_(seh)( "  %2d %p %s + 0x%lx (%s)\n", depth, (void *)ip,
++                           dl.dli_sname ? dl.dli_sname : "?",
++                           dl.dli_sname ? ip - (ULONG_PTR)dl.dli_saddr : 0,
++                           dl.dli_fname ? dl.dli_fname : "?" );
++                if (((ULONG_PTR)frame_ptr & 7) || !is_inside_syscall( (ULONG_PTR)frame_ptr ) ||
++                    !is_inside_syscall( (ULONG_PTR)(frame_ptr + 1) )) break;
++                ip = frame_ptr[1];
++                if (frame_ptr[0] <= (ULONG_PTR)frame_ptr) break;
++                frame_ptr = (ULONG_PTR *)frame_ptr[0];
++            }
++        }
++    }
++#endif
++
+     TRACE_(seh)( "code=%x flags=%x addr=%p ip=%lx tid=%04x\n",
+                  rec->ExceptionCode, rec->ExceptionFlags, rec->ExceptionAddress,
+                  context->Rip, GetCurrentThreadId() );

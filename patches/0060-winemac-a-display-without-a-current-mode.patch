@@ -1,0 +1,38 @@
+A display that has no current mode for a moment no longer blocks every program for good.
+
+Windows: a display that sleeps, wakes up or is unplugged keeps a mode or is gone. macOS:
+CGDisplayCopyDisplayMode() may return NULL (another place in this file checks for it). Wine
+passed that to CFRelease(), which ends in a fault. Inside a system call Wine answers a fault
+by returning to the program, so nothing is logged, but the thread keeps win32u's display lock
+and the "display_device_init" mutex. Every other program then waits for the mutex as soon as it
+needs the display.
+
+Seen on 1 Jan (1.2.4, macOS 26.7.3): after a short sleep Altium waited for that mutex, and
+explorer.exe's own display lock was taken with no thread in the code that takes it. Altium
+went on when explorer.exe was ended. That a missing mode was the fault is read from the code,
+not caught in the act.
+
+Without a mode the display is described by its frame, 32 bits and 60 Hz. The next change of the
+displays puts that right.
+--- a/dlls/winemac.drv/display.c
++++ b/dlls/winemac.drv/display.c
+@@ -891,6 +891,19 @@
+     devmode->dmPosition.y = CGRectGetMinY(monitor->rc_monitor);
+     devmode->dmFields |= DM_POSITION;
+ 
++    /* A display that goes to sleep, wakes up or is unplugged can have no mode for a moment. */
++    if (!display_mode)
++    {
++        WARN("display %#x has no current mode, using its frame\n", display_id);
++        devmode->dmPelsWidth = CGRectGetWidth(monitor->rc_monitor);
++        devmode->dmPelsHeight = CGRectGetHeight(monitor->rc_monitor);
++        devmode->dmBitsPerPel = 32;
++        devmode->dmDisplayFrequency = 60;
++        devmode->dmFields |= DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY |
++                             DM_DISPLAYFLAGS | DM_DISPLAYORIENTATION | DM_DISPLAYFIXEDOUTPUT;
++        return;
++    }
++
+     display_mode_to_devmode_fields(display_id, display_mode, devmode);
+     if (retina_enabled)
+     {
